@@ -9,6 +9,10 @@
    tc_oracle cbc-enc|cbc-dec|xts-enc|xts-dec <cipher> <key-hex> <modekey-hex> <first-sector>
          cipher: aes | blowfish.  512-byte sectors are read from stdin, written to stdout.
          cbc: modekey = 32-byte IV/whitening seed.  xts: modekey = secondary key.
+   tc_oracle xts-buf <cipher> <key-hex> <modekey-hex> 0
+         decrypts stdin as ONE buffer (EncryptionMode::Decrypt), the way volume headers are processed
+   tc_oracle kdf <ripemd160|sha512|whirlpool|sha1> <password-hex> <salt-hex> <length>
+         header key derivation with the release's own iteration count; prints hex
    tc_oracle keyfile <password-hex|-> <keyfile>...
          prints the effective password after Keyfile::ApplyListToPassword, as hex
    tc_oracle kdf-bench <seconds-per-prf>
@@ -80,9 +84,11 @@ static int SectorCmd (int argc, char **argv)
 	size_t n;
 	while ((n = fread (buf, 1, sizeof (buf), stdin)) > 0)
 		data.insert (data.end(), buf, buf + n);
-	if (data.empty() || data.size() % 512) { fprintf (stderr, "need whole 512-byte sectors\n"); return 2; }
+	if (data.empty() || data.size() % (cmd == "xts-buf" ? 16 : 512)) { fprintf (stderr, "need whole 512-byte sectors (16-byte blocks for xts-buf)\n"); return 2; }
 
-	if (cmd.find ("enc") != string::npos)
+	if (cmd == "xts-buf")
+		mode->Decrypt (&data[0], data.size());
+	else if (cmd.find ("enc") != string::npos)
 		mode->EncryptSectorsCurrentThread (&data[0], firstSector, data.size() / 512, 512);
 	else
 		mode->DecryptSectorsCurrentThread (&data[0], firstSector, data.size() / 512, 512);
@@ -102,6 +108,23 @@ static int KeyfileCmd (int argc, char **argv)
 
 	shared_ptr <VolumePassword> eff = Keyfile::ApplyListToPassword (keyfiles, password);
 	PrintHex (eff->DataPtr(), eff->Size());
+	return 0;
+}
+
+static int KdfCmd (int argc, char **argv)
+{
+	if (argc != 6) return 2;
+	string prf = argv[2];
+	vector <byte> pw = Unhex (argv[3]), salt = Unhex (argv[4]);
+	shared_ptr <Pkcs5Kdf> kdf;
+	if (prf == "ripemd160") kdf.reset (new Pkcs5HmacRipemd160);
+	else if (prf == "sha512") kdf.reset (new Pkcs5HmacSha512);
+	else if (prf == "whirlpool") kdf.reset (new Pkcs5HmacWhirlpool);
+	else if (prf == "sha1") kdf.reset (new Pkcs5HmacSha1);
+	else return 2;
+	SecureBuffer dk (atoi (argv[5]));
+	kdf->DeriveKey (dk, VolumePassword (&pw[0], pw.size()), ConstBufferPtr (&salt[0], salt.size()));
+	PrintHex (dk.Ptr(), dk.Size());
 	return 0;
 }
 
@@ -136,6 +159,7 @@ int main (int argc, char **argv)
 		int r = 2;
 		if (cmd == "keyfile") r = KeyfileCmd (argc, argv);
 		else if (cmd == "kdf-bench") r = KdfBench (argc, argv);
+		else if (cmd == "kdf") r = KdfCmd (argc, argv);
 		else if (cmd.size() == 7) r = SectorCmd (argc, argv);
 		if (r == 2) fprintf (stderr, "usage: see header of tc_oracle.cpp\n");
 		return r;
